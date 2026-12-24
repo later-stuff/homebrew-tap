@@ -1,0 +1,74 @@
+name: Update nectr
+
+# Follows nectr's GitHub releases. A new version is installed and tested before the formula changes.
+# Running this by hand also tests the current formula.
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update
+
+jobs:
+  check:
+    name: Look for a new release
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.latest.outputs.version }}
+      sha256: ${{ steps.latest.outputs.sha256 }}
+      new: ${{ steps.latest.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(gh release view --repo later-stuff/nectr --json tagName --jq '.tagName | ltrimstr("v")')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected version '$version'"; exit 1; }
+          gh release download "v$version" --repo later-stuff/nectr --pattern SHA256SUMS
+          sha256=$(awk -v f="nectr-$version-macos-arm64.tar.gz" '$2 == f { print $1 }' SHA256SUMS)
+          [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || { echo "::error::No checksum for $version"; exit 1; }
+          new=true
+          if grep -q "/v$version/" Formula/nectr.rb; then new=false; fi
+          printf '%s\n' "version=$version" "sha256=$sha256" "new=$new" | tee -a "$GITHUB_OUTPUT"
+
+  update:
+    name: Install, test and update
+    needs: check
+    if: needs.check.outputs.new == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      SHA256: ${{ needs.check.outputs.sha256 }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set the version
+        run: |
+          sed -i '' -E \
+            -e "s#^  url .*#  url \"https://github.com/later-stuff/nectr/releases/download/v$VERSION/nectr-$VERSION-macos-arm64.tar.gz\"#" \
+            -e "s#^  sha256 .*#  sha256 \"$SHA256\"#" Formula/nectr.rb
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "nectr $VERSION"
+          fi
+      - name: Install and test
+        run: |
+          git switch -C main
+          brew tap later-stuff/tap "$PWD"
+          brew install later-stuff/tap/nectr
+          brew test later-stuff/tap/nectr
+      - name: Publish the formula
+        run: git push origin HEAD:main
