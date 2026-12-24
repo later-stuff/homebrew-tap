@@ -58,6 +58,7 @@ jobs:
         run: |
           sed -i '' -E \
             -e "s#^  url .*#  url \"https://github.com/later-stuff/nectr/releases/download/v$VERSION/nectr-$VERSION-macos-arm64.tar.gz\"#" \
+            -e "s#^  version .*#  version \"$VERSION\"#" \
             -e "s#^  sha256 .*#  sha256 \"$SHA256\"#" Formula/nectr.rb
           if ! git diff --quiet; then
             git config user.name "github-actions[bot]"
